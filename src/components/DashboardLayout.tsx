@@ -63,7 +63,11 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
       <div className="mt-auto shrink-0">
         <button
-          onClick={() => { logout(); navigate("/login", { replace: true }); onNavigate?.(); }}
+          onClick={() => { 
+            logout();
+            navigate("/login", { replace: true }); 
+            onNavigate?.(); 
+          }}
           aria-label="Logout"
           className="w-9 h-9 rounded-lg flex items-center justify-center transition-colors group relative text-muted-foreground hover:text-destructive hover:bg-destructive/10"
         >

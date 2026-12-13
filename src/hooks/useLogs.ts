@@ -1,13 +1,21 @@
-import { useState, useEffect } from "react";
-import { fetchAllLogs, isConfigured } from "@/lib/firestore";
-import { DEVPULSE_LOGS, LogEntry, buildDailyActivity, buildToolUsage } from "@/data/logs";
+import { useState, useEffect, useRef } from "react";
+import { fetchLogs } from "@/lib/api";
+import { errorLogger } from "@/lib/errorLogger";
 
-export type { LogEntry };
+export interface LogEntry {
+  id: string;
+  command: string;
+  toolType: string;
+  timestamp: string;
+  hostname: string;
+  cwd: string;
+}
 
 export interface LogsState {
   logs: LogEntry[];
-  isLive: boolean;       // true = data came from Firestore, false = static fallback
+  isLive: boolean;
   isLoading: boolean;
+  isRefreshing: boolean;
   error: string | null;
   dailyActivity: { date: string; commands: number }[];
   toolUsage: { tool: string; count: number }[];
@@ -17,87 +25,123 @@ export interface LogsState {
     topTool: string;
     uniqueHosts: number;
   };
+  lastUpdated: Date | null;
 }
 
-function castToLogEntry(raw: Record<string, unknown> & { id: string }): LogEntry {
-  return {
-    id: raw.id,
-    command: String(raw.command ?? ""),
-    toolType: String(raw.toolType ?? "other"),
-    timestamp: String(raw.timestamp ?? ""),
-    hostname: String(raw.hostname ?? ""),
-    cwd: String(raw.cwd ?? ""),
-  };
-}
-
-function computeStats(logs: LogEntry[]) {
-  const activeDays = new Set(logs.map((l) => l.timestamp.slice(0, 10))).size;
-  const toolCounts = logs.reduce<Record<string, number>>((acc, l) => {
-    acc[l.toolType] = (acc[l.toolType] ?? 0) + 1;
-    return acc;
-  }, {});
-  const topTool = Object.entries(toolCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—";
-  const uniqueHosts = new Set(logs.map((l) => l.hostname).filter(Boolean)).size;
-
-  return { totalCommands: logs.length, activeDays, topTool, uniqueHosts };
-}
+const POLL_INTERVAL = 30000; // 30 seconds
 
 export function useLogs(): LogsState {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [isLive, setIsLive] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dailyActivity, setDailyActivity] = useState<{ date: string; commands: number }[]>([]);
+  const [toolUsage, setToolUsage] = useState<{ tool: string; count: number }[]>([]);
+  const [stats, setStats] = useState({
+    totalCommands: 0,
+    activeDays: 0,
+    topTool: "—",
+    uniqueHosts: 0,
+  });
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+
+  // Track if first load to show loading spinner only on first load
+  const isFirstLoadRef = useRef(true);
 
   useEffect(() => {
     let cancelled = false;
+    const pollTimeoutRef = { current: null as NodeJS.Timeout | null };
 
-    async function load() {
-      // If no env vars are set, skip the fetch entirely and use the static data
-      if (!isConfigured()) {
-        if (!cancelled) {
-          setLogs(DEVPULSE_LOGS);
-          setIsLive(false);
-          setIsLoading(false);
-        }
-        return;
-      }
-
+    async function fetchData() {
       try {
-        const raw = await fetchAllLogs();
+        const response = await fetchLogs();
+
         if (cancelled) return;
 
-        if (raw && raw.length > 0) {
-          const entries = raw.map(castToLogEntry);
-          setLogs(entries);
-          setIsLive(true);
-          // Cache for Settings export and count display
-          try {
-            localStorage.setItem("devpulse_logs_cache", JSON.stringify(entries));
-            localStorage.setItem("devpulse_log_count", String(entries.length));
-          } catch { /* storage full — ignore */ }
-        } else {
-          // Firestore returned empty — fall back to static data
-          setLogs(DEVPULSE_LOGS);
-          setIsLive(false);
+        // Update state
+        setLogs(response.logs);
+        setDailyActivity(response.dailyActivity);
+        setToolUsage(response.toolUsage);
+        setStats(response.stats);
+        setIsLive(response.isLive);
+        setError(response.error);
+        setLastUpdated(new Date());
+
+        // Log successful refresh
+        if (!isFirstLoadRef.current) {
+          errorLogger.logInfo("Dashboard data refreshed", {
+            commands: response.logs.length,
+            timestamp: new Date().toISOString(),
+          });
         }
+
+        isFirstLoadRef.current = false;
       } catch (err) {
         if (cancelled) return;
-        // Firestore error — fall back gracefully, surface the error
-        setLogs(DEVPULSE_LOGS);
+
+        const errorMsg = err instanceof Error ? err.message : "Failed to load logs";
+        setError(errorMsg);
         setIsLive(false);
-        setError(err instanceof Error ? err.message : "Failed to load live data");
+
+        // Only clear logs on first load, keep old data on refresh error
+        if (isFirstLoadRef.current) {
+          setLogs([]);
+        }
+
+        errorLogger.logError(
+          err instanceof Error ? err : new Error(errorMsg),
+          { action: "fetchLogs", isFirstLoad: isFirstLoadRef.current }
+        );
+
+        isFirstLoadRef.current = false;
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled) {
+          setIsRefreshing(false);
+          if (isFirstLoadRef.current === false) {
+            // Keep loading state only on first load
+            setIsLoading(false);
+          }
+        }
       }
     }
 
-    load();
-    return () => { cancelled = true; };
+    async function startPolling() {
+      // Show refreshing state (not loading state) on subsequent polls
+      if (!isFirstLoadRef.current) {
+        setIsRefreshing(true);
+      }
+
+      await fetchData();
+
+      // Schedule next poll
+      if (!cancelled) {
+        pollTimeoutRef.current = setTimeout(() => {
+          startPolling();
+        }, POLL_INTERVAL);
+      }
+    }
+
+    // Start polling immediately
+    startPolling();
+
+    return () => {
+      cancelled = true;
+      if (pollTimeoutRef.current) {
+        clearTimeout(pollTimeoutRef.current);
+      }
+    };
   }, []);
 
-  const dailyActivity = buildDailyActivity(logs);
-  const toolUsage = buildToolUsage(logs);
-  const stats = computeStats(logs);
-
-  return { logs, isLive, isLoading, error, dailyActivity, toolUsage, stats };
+  return {
+    logs,
+    isLive,
+    isLoading,
+    isRefreshing,
+    error,
+    dailyActivity,
+    toolUsage,
+    stats,
+    lastUpdated,
+  };
 }

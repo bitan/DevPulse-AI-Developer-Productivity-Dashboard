@@ -2,8 +2,10 @@ import * as React from "react";
 
 import type { ToastActionElement, ToastProps } from "@/components/ui/toast";
 
-const TOAST_LIMIT = 1;
-const TOAST_REMOVE_DELAY = 1000000;
+// Allow up to 3 toasts to stack on screen
+const TOAST_LIMIT = 3;
+// Auto-dismiss after 5 seconds (5000ms)
+const TOAST_REMOVE_DELAY = 5000;
 
 type ToasterToast = ToastProps & {
   id: string;

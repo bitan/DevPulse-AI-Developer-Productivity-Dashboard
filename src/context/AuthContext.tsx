@@ -1,82 +1,150 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
-
-interface User {
-  name: string;
-  email: string;
-  avatar?: string;
-}
+import {
+  loginWithEmail,
+  checkSession,
+  logout as apiLogout,
+  updateProfile as apiUpdateProfile,
+  User,
+} from "@/lib/api";
+import { errorLogger } from "@/lib/errorLogger";
 
 interface AuthContextType {
   user: User | null;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  isAuthenticated: boolean;
+  error: Error | null;
+  login: (email: string) => Promise<void>;
   loginWithProvider: (provider: "github" | "google") => Promise<void>;
-  updateUser: (fields: Partial<User>) => void;
-  logout: () => void;
+  updateProfile: (name: string, email: string) => Promise<void>;
+  logout: () => Promise<void>;
+  clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
-const SESSION_KEY = "devpulse_session";
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
 
-  // Restore session from localStorage on mount
+  /**
+   * Restore session from server on mount
+   * Uses HttpOnly cookie set by backend
+   */
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(SESSION_KEY);
-      if (stored) setUser(JSON.parse(stored));
-    } catch {
-      localStorage.removeItem(SESSION_KEY);
-    } finally {
-      setIsLoading(false);
+    async function restoreSession() {
+      try {
+        setError(null);
+        const response = await checkSession();
+        setUser(response.user);
+        errorLogger.logInfo("Session restored", { email: response.user.email });
+      } catch (err) {
+        // No active session (expected on first visit)
+        setUser(null);
+        if (err instanceof Error && !err.message.includes("No active session")) {
+          setError(err);
+          errorLogger.logWarning("Failed to restore session", { error: err.message });
+        }
+      } finally {
+        setIsLoading(false);
+      }
     }
+
+    restoreSession();
   }, []);
 
-  const persistUser = (u: User) => {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(u));
-    setUser(u);
-  };
-
   /**
-   * Update the current user's profile fields in both context and localStorage.
-   * Call this from Settings after saving the form so the topbar updates instantly.
+   * Login with email
+   * Backend creates session and sets HttpOnly cookie
    */
-  const updateUser = (fields: Partial<User>) => {
-    if (!user) return;
-    const updated = { ...user, ...fields };
-    persistUser(updated);
+  const login = async (email: string) => {
+    try {
+      if (!email || !email.includes("@")) {
+        throw new Error("Please enter a valid email address");
+      }
+
+      setError(null);
+      const response = await loginWithEmail(email);
+      setUser(response.user);
+      errorLogger.logInfo("User logged in", { email: response.user.email });
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      setError(error);
+      errorLogger.logError(error, { action: "login" });
+      throw error;
+    }
   };
 
   /**
-   * Email/password login.
-   * TODO: replace with Firebase signInWithEmailAndPassword, Supabase signIn, etc.
-   */
-  const login = async (email: string, _password: string) => {
-    if (!email) throw new Error("Email is required");
-    persistUser({ name: email.split("@")[0], email });
-  };
-
-  /**
-   * OAuth provider login.
-   * TODO: replace with real OAuth flow (Firebase, Auth0, etc.)
+   * OAuth provider login (not yet implemented)
    */
   const loginWithProvider = async (provider: "github" | "google") => {
-    persistUser({
-      name: provider === "github" ? "GitHub User" : "Google User",
-      email: `user@${provider}.com`,
-    });
+    const error = new Error(
+      `${provider} OAuth not yet implemented. Use email login instead.`
+    );
+    setError(error);
+    errorLogger.logWarning(`OAuth attempt: ${provider}`, { notImplemented: true });
+    throw error;
   };
 
-  const logout = () => {
-    localStorage.removeItem(SESSION_KEY);
-    setUser(null);
+  /**
+   * Update user profile
+   * Persisted on backend
+   */
+  const updateProfile = async (name: string, email: string) => {
+    try {
+      if (!user) {
+        throw new Error("No user logged in");
+      }
+
+      setError(null);
+      const response = await apiUpdateProfile(name, email);
+      setUser(response.user);
+      errorLogger.logInfo("Profile updated", { email: response.user.email });
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      setError(error);
+      errorLogger.logError(error, { action: "updateProfile" });
+      throw error;
+    }
+  };
+
+  /**
+   * Logout
+   * Clears session on backend and browser
+   */
+  const logout = async () => {
+    try {
+      await apiLogout();
+      setUser(null);
+      setError(null);
+      errorLogger.logInfo("User logged out");
+    } catch (err) {
+      // Even if logout fails, clear local state
+      setUser(null);
+      const error = err instanceof Error ? err : new Error(String(err));
+      errorLogger.logWarning("Logout error (cleared anyway)", { error: error.message });
+    }
+  };
+
+  const clearError = () => {
+    setError(null);
+  };
+
+  const value: AuthContextType = {
+    user,
+    isLoading,
+    isAuthenticated: user !== null,
+    error,
+    login,
+    loginWithProvider,
+    updateProfile,
+    logout,
+    clearError,
   };
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, loginWithProvider, updateUser, logout }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );
