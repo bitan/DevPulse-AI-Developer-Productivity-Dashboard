@@ -46,13 +46,13 @@ const COLLECTION = process.env.FIREBASE_COLLECTION || "devpulse_commands";
 
 // Mock data for local development
 const mockLogs: LogEntry[] = [
-  { id: "1", command: "npm run dev", toolType: "npm", timestamp: new Date(Date.now() - 1800000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
-  { id: "2", command: "git commit -m 'fix: auth issues'", toolType: "git", timestamp: new Date(Date.now() - 1200000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
-  { id: "3", command: "npm run build", toolType: "npm", timestamp: new Date(Date.now() - 900000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
-  { id: "4", command: "git push origin main", toolType: "git", timestamp: new Date(Date.now() - 600000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
-  { id: "5", command: "npm run test", toolType: "npm", timestamp: new Date(Date.now() - 300000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
-  { id: "6", command: "docker build -t devpulse .", toolType: "docker", timestamp: new Date(Date.now() - 150000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
-  { id: "7", command: "npm run lint", toolType: "npm", timestamp: new Date(Date.now() - 60000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace" },
+  { id: "1", command: "npm run dev", toolType: "npm", timestamp: new Date(Date.now() - 1800000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 0, status: "success", errorOutput: "", success: true },
+  { id: "2", command: "git commit -m 'fix: auth issues'", toolType: "git", timestamp: new Date(Date.now() - 1200000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 0, status: "success", errorOutput: "", success: true },
+  { id: "3", command: "npm run build", toolType: "npm", timestamp: new Date(Date.now() - 900000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 1, status: "failed", errorOutput: "Build failed: webpack compilation error", success: false },
+  { id: "4", command: "git push origin main", toolType: "git", timestamp: new Date(Date.now() - 600000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 0, status: "success", errorOutput: "", success: true },
+  { id: "5", command: "npm run test", toolType: "npm", timestamp: new Date(Date.now() - 300000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 0, status: "success", errorOutput: "", success: true },
+  { id: "6", command: "docker build -t devpulse .", toolType: "docker", timestamp: new Date(Date.now() - 150000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 1, status: "failed", errorOutput: "denied: requested access to the resource is denied", success: false },
+  { id: "7", command: "npm run lint", toolType: "npm", timestamp: new Date(Date.now() - 60000).toISOString(), hostname: "yoga-laptop", cwd: "/workspace", exitCode: 0, status: "success", errorOutput: "", success: true },
 ];
 
 export interface LogEntry {
@@ -62,6 +62,10 @@ export interface LogEntry {
   timestamp: string;
   hostname: string;
   cwd: string;
+  exitCode?: number;        // ← NEW: 0 = success, non-zero = failure
+  status?: string;          // ← NEW: "success" or "failed"
+  errorOutput?: string;     // ← NEW: Error message if failed
+  success?: boolean;        // ← NEW: Boolean for easy filtering
 }
 
 /**
@@ -87,6 +91,10 @@ export async function getAllLogs(): Promise<LogEntry[]> {
       timestamp: doc.data().timestamp ?? "",
       hostname: doc.data().hostname ?? "",
       cwd: doc.data().cwd ?? "",
+      exitCode: doc.data().exitCode ?? 0,
+      status: doc.data().status ?? "success",
+      errorOutput: doc.data().errorOutput ?? "",
+      success: doc.data().success ?? true
     }));
   } catch (error) {
     console.error("Error fetching logs from Firestore:", error);
@@ -122,6 +130,10 @@ export async function getLogsByDateRange(
       timestamp: doc.data().timestamp ?? "",
       hostname: doc.data().hostname ?? "",
       cwd: doc.data().cwd ?? "",
+      exitCode: doc.data().exitCode ?? 0,
+      status: doc.data().status ?? "success",
+      errorOutput: doc.data().errorOutput ?? "",
+      success: doc.data().success ?? true
     }));
   } catch (error) {
     console.error("Error fetching logs by date range:", error);

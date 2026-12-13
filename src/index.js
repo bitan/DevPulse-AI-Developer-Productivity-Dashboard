@@ -82,7 +82,7 @@ function toFirestoreFields(payload) {
   return { fields };
 }
 
-async function sendToFirestore(command, toolType) {
+async function sendToFirestore(command, toolType, exitCode = 0, errorOutput = '') {
   const url = buildFirestoreUrl();
 
   const payload = {
@@ -90,7 +90,11 @@ async function sendToFirestore(command, toolType) {
     toolType,
     timestamp: new Date().toISOString(),
     hostname: require('os').hostname(),
-    cwd: process.cwd()
+    cwd: process.cwd(),
+    exitCode,                          // ← NEW: Exit code (0 = success, non-zero = failure)
+    status: exitCode === 0 ? 'success' : 'failed',  // ← NEW: Status string
+    errorOutput: errorOutput || '',    // ← NEW: Error message if failed
+    success: exitCode === 0            // ← NEW: Boolean for easy filtering
   };
 
   const body = toFirestoreFields(payload);
@@ -111,15 +115,26 @@ function printHelp() {
   console.log(
     chalk.bold.cyan('devpulse-track') +
       ' - ' +
-      chalk.white('track dev commands to Firebase Firestore')
+      chalk.white('track dev commands to Firebase Firestore with success/failure status')
   );
   console.log('');
   console.log(chalk.bold('Usage:'));
-  console.log(`  ${chalk.green('devpulse-track')} "${chalk.yellow('your command here')}"`);
+  console.log(`  ${chalk.green('devpulse-track')} "${chalk.yellow('your command')}" [${chalk.gray('exitCode')}] [${chalk.gray('errorOutput')}]`);
   console.log('');
   console.log(chalk.bold('Examples:'));
   console.log(`  ${chalk.green('devpulse-track')} "git status"`);
-  console.log(`  ${chalk.green('devpulse-track')} "npm run build"`);
+  console.log(`    → Recorded as: success`);
+  console.log('');
+  console.log(`  ${chalk.green('devpulse-track')} "npm run build" 0`);
+  console.log(`    → Recorded as: success (exit code 0)`);
+  console.log('');
+  console.log(`  ${chalk.green('devpulse-track')} "npm run test" 1 "Test suite failed"`);
+  console.log(`    → Recorded as: failed (exit code 1, with error message)`);
+  console.log('');
+  console.log(chalk.bold('Parameters:'));
+  console.log(`  ${chalk.magenta('command')}      - The command you ran (required)`);
+  console.log(`  ${chalk.magenta('exitCode')}     - Exit status (optional, default: 0 for success)`);
+  console.log(`  ${chalk.magenta('errorOutput')}  - Error message if failed (optional)`);
   console.log('');
   console.log(chalk.bold('Environment variables:'));
   console.log(`  ${chalk.magenta('FIREBASE_PROJECT_ID')}  ${chalk.gray('- required')}`);
@@ -140,14 +155,27 @@ async function main() {
     process.exit(0);
   }
 
-  const command = args.join(' ');
+  // Parse: devpulse-track "command" [exitCode] [errorOutput]
+  const command = args[0];
+  const exitCode = parseInt(args[1] || '0', 10);
+  const errorOutput = args.slice(2).join(' ') || '';
+
   const toolType = detectToolType(command);
 
   console.log(chalk.bold.blue('▶ Tracking command: ') + chalk.yellow(command));
   console.log(chalk.bold.blue('▶ Detected tool: ') + chalk.green(toolType));
+  
+  if (exitCode !== 0) {
+    console.log(chalk.bold.red('▶ Status: FAILED') + chalk.gray(` (exit code: ${exitCode})`));
+    if (errorOutput) {
+      console.log(chalk.bold.red('▶ Error: ') + chalk.gray(errorOutput));
+    }
+  } else {
+    console.log(chalk.bold.green('▶ Status: SUCCESS'));
+  }
 
   try {
-    await sendToFirestore(command, toolType);
+    await sendToFirestore(command, toolType, exitCode, errorOutput);
     console.log(chalk.bold.green('✔ Successfully sent to Firestore.'));
   } catch (error) {
     console.error(chalk.bold.red('✖ Failed to send to Firestore.'));
